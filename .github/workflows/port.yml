@@ -1,0 +1,93 @@
+name: port-star-xmaport
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: "URL directa zip OTA (base/底包 star - HyperOS2 Mi11Ultra Global)"
+        required: true
+        default: "https://cdnorg.d.miui.com/OS2.0.7.0.UKAMIXM/star_global-ota_full-OS2.0.7.0.UKAMIXM-user-14.0-32d5cd92ee.zip"
+      port_url:
+        description: "URL directa zip OTA (donante/源机型 - HyperOS3/4 Global, ver notas)"
+        required: true
+        default: "https://cdnorg.d.miui.com/OS3.0.303.0.WOAMIXM/xuanyuan_global-ota_full-OS3.0.303.0.WOAMIXM-user-16.0-38a71332b9.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  port:
+    runs-on: windows-latest
+    timeout-minutes: 340
+    steps:
+      - name: Clonar joel27/XMAPort
+        uses: actions/checkout@v4
+
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Dependencias
+        shell: pwsh
+        run: pip install Brotli
+
+      - name: Verificar config.ini (device_platform / erofs_old_kernel)
+        shell: pwsh
+        run: |
+          $cfg = Get-Content config.ini -Encoding Default -Raw
+          if ($cfg -notmatch "device_platform=Qualcomm") {
+            Write-Error "config.ini: device_platform debe ser Qualcomm para star"; exit 1
+          }
+          if ($cfg -notmatch "erofs_old_kernel=true") {
+            Write-Error "config.ini: erofs_old_kernel debe ser true (star tiene kernel 5.4, no-GKI)"; exit 1
+          }
+          Write-Host "config.ini OK"
+
+      - name: Espacio en disco (antes)
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+
+      - name: Portar (star <- donante)
+        shell: pwsh
+        env:
+          BASE: ${{ inputs.base_url }}
+          PORT: ${{ inputs.port_url }}
+        run: |
+          New-Item -ItemType Directory -Force -Path workspace | Out-Null
+          python XMAPort.py --auto --device star --source "$env:PORT" --target "$env:BASE" 2>&1 |
+            Tee-Object -FilePath workspace\port.log
+
+      - name: Espacio en disco (después)
+        if: always()
+        shell: pwsh
+        run: Get-PSDrive -PSProvider FileSystem | Format-Table -AutoSize
+
+      - name: Resumen / primeros errores
+        if: always()
+        shell: pwsh
+        run: |
+          if (Test-Path workspace\port.log) {
+            Write-Host "===== POSIBLES ERRORES ====="
+            Select-String -Path workspace\port.log -Pattern "error","fail","no space","denied","unsupported","invalid","corrupt" |
+              Select-Object -First 40
+          }
+
+      - name: Comprimir y partir super.img
+        shell: pwsh
+        run: |
+          if (-not (Test-Path workspace\packed\super.img)) { Write-Error "super.img no encontrado (el port no llego a terminar)"; exit 1 }
+          .\tools\7z.exe a -t7z -mx=5 -v1900m workspace\super-star.7z workspace\packed\super.img
+          if ($LASTEXITCODE -ne 0) { Write-Error "7z fallo (exit $LASTEXITCODE)"; exit 1 }
+
+      - name: Publicar release (incluye log aunque falle)
+        if: always()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $volFiles = @(Get-ChildItem "workspace\super-star.7z.*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $logFiles = @(Get-ChildItem "workspace\*.log" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $allFiles = $volFiles + $logFiles
+          if (-not $allFiles) { Write-Error "nada que publicar"; exit 0 }
+          $tag = "port-star-${{ github.run_number }}"
+          gh release create $tag $allFiles --repo "$env:GITHUB_REPOSITORY" --title $tag --notes "Port HyperOS -> Mi 11 Ultra (star). base=${{ inputs.base_url }} donante=${{ inputs.port_url }}"
