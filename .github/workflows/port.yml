@@ -79,6 +79,20 @@ jobs:
           .\tools\7z.exe a -t7z -mx=5 -v1900m workspace\super-star.7z workspace\packed\super.img
           if ($LASTEXITCODE -ne 0) { Write-Error "7z fallo (exit $LASTEXITCODE)"; exit 1 }
 
+      - name: Copiar vbmeta parcheado
+        shell: pwsh
+        run: |
+          # XMAPort copia y parchea vbmeta*.img (AVB deshabilitado) en workspace\packed,
+          # junto a super.img -- hay que subirlo tambien, si no al flashear solo el super
+          # con vbmeta de stock la verificacion AVB puede rechazar el port.
+          $vb = Get-ChildItem "workspace\packed\vbmeta*.img" -ErrorAction SilentlyContinue
+          if (-not $vb) {
+            Write-Warning "No se encontro vbmeta*.img en workspace\packed -- revisar port.log"
+          } else {
+            Copy-Item $vb.FullName -Destination "workspace\" -Force
+            Write-Host "vbmeta copiado: $($vb.Name -join ', ')"
+          }
+
       - name: Publicar release (incluye log aunque falle)
         if: always()
         shell: pwsh
@@ -86,8 +100,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $volFiles = @(Get-ChildItem "workspace\super-star.7z.*" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $vbFiles = @(Get-ChildItem "workspace\vbmeta*.img" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           $logFiles = @(Get-ChildItem "workspace\*.log" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-          $allFiles = $volFiles + $logFiles
+          $allFiles = $volFiles + $vbFiles + $logFiles
           if (-not $allFiles) { Write-Error "nada que publicar"; exit 0 }
           $tag = "port-star-${{ github.run_number }}"
           gh release create $tag $allFiles --repo "$env:GITHUB_REPOSITORY" --title $tag --notes "Port HyperOS -> Mi 11 Ultra (star). base=${{ inputs.base_url }} donante=${{ inputs.port_url }}"
